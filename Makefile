@@ -1,6 +1,6 @@
 SHELL := bash
 
-MODULES := knight king
+MODULES := knight king rook
 
 IVERILOG := iverilog
 VVP      := vvp
