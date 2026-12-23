@@ -1,6 +1,6 @@
 SHELL := bash
 
-MODULES := knight king rook bishop queen pawn move_serializer castle_gen move_gen legal_filter
+MODULES := knight king rook bishop queen pawn move_serializer castle_gen move_gen legal_filter game_state
 
 # all RTL, so modules can instantiate each other (e.g. queen uses rook and bishop)
 RTL := $(wildcard rtl/*.v)
