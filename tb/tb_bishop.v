@@ -4,12 +4,16 @@ module tb_bishop;
 
     reg  [63:0] bishops;
     reg  [63:0] occ;
+    reg  [63:0] enemy;
     wire [63:0] attacks;
+    wire [63:0] captures;
 
     bishop_attacks dut (
         .bishops(bishops),
         .occ(occ),
-        .attacks(attacks)
+        .enemy_occ(enemy),
+        .attacks(attacks),
+        .captures(captures)
     );
 
     reg  [63:0] expected;
@@ -137,6 +141,18 @@ module tb_bishop;
             if (attacks !== expected) begin
                 errors = errors + 1;
                 $display("RANDOM FAIL bishops=%h occ=%h got=%h exp=%h", bishops, occ, attacks, expected);
+            end
+        end
+
+        // test 7 - captures are the attacks that land on enemy pieces
+        for (t = 0; t < 1000; t = t + 1) begin
+            bishops = {$random, $random};
+            occ     = {$random, $random};
+            enemy   = {$random, $random};
+            #1;
+            if (captures !== (attacks & enemy)) begin
+                errors = errors + 1;
+                $display("CAPTURE FAIL bishops=%h enemy=%h got=%h exp=%h", bishops, enemy, captures, attacks & enemy);
             end
         end
 

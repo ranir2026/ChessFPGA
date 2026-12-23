@@ -1,6 +1,8 @@
 module knight_attacks (
     input wire [63:0] knights,
-    output wire [63:0] attacks
+    input wire [63:0] enemy_occ, // every enemy piece
+    output wire [63:0] attacks,
+    output wire [63:0] captures // attacks that land on an enemy piece
 );
 
     /* 
@@ -30,5 +32,7 @@ module knight_attacks (
         ((knights << 6) & NO_GH_FILES) |
         ((knights >> 10) & NO_GH_FILES) |
         ((knights >> 6) & NO_AB_FILES);
+
+    assign captures = attacks & enemy_occ;
 
 endmodule

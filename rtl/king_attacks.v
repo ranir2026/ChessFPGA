@@ -1,6 +1,8 @@
 module king_attacks (
     input wire [63:0] kings,
-    output wire [63:0] attacks
+    input wire [63:0] enemy_occ, // every enemy piece
+    output wire [63:0] attacks,
+    output wire [63:0] captures // attacks that land on an enemy piece
 );
 
 /* 
@@ -28,5 +30,7 @@ module king_attacks (
         ((kings >> 9) & NO_H_FILE) | // bottom left
         ((kings >> 8)) | // bottom
         ((kings >> 7) & NO_A_FILE); // bottom right
+
+    assign captures = attacks & enemy_occ;
 
 endmodule

@@ -1,7 +1,9 @@
 module queen_attacks (
     input  wire [63:0] queens,
     input  wire [63:0] occ,
-    output wire [63:0] attacks
+    input  wire [63:0] enemy_occ, // every enemy piece
+    output wire [63:0] attacks,
+    output wire [63:0] captures // attacks that land on an enemy piece
 );
 
     // a queen moves like a rook or a bishop, so its attacks are the union of both
@@ -17,5 +19,8 @@ module queen_attacks (
     );
 
     assign attacks = rook_moves | bishop_moves;
+
+    // the queen's captures are the rook and bishop captures combined
+    assign captures = attacks & enemy_occ;
 
 endmodule

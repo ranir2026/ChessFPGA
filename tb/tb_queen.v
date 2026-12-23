@@ -4,12 +4,16 @@ module tb_queen;
 
     reg  [63:0] queens;
     reg  [63:0] occ;
+    reg  [63:0] enemy;
     wire [63:0] attacks;
+    wire [63:0] captures;
 
     queen_attacks dut (
         .queens(queens),
         .occ(occ),
-        .attacks(attacks)
+        .enemy_occ(enemy),
+        .attacks(attacks),
+        .captures(captures)
     );
 
     reg  [63:0] expected;
@@ -131,6 +135,18 @@ module tb_queen;
             if (attacks !== expected) begin
                 errors = errors + 1;
                 $display("RANDOM FAIL queens=%h occ=%h got=%h exp=%h", queens, occ, attacks, expected);
+            end
+        end
+
+        // test 7 - captures are the attacks that land on enemy pieces
+        for (t = 0; t < 1000; t = t + 1) begin
+            queens = {$random, $random};
+            occ    = {$random, $random};
+            enemy  = {$random, $random};
+            #1;
+            if (captures !== (attacks & enemy)) begin
+                errors = errors + 1;
+                $display("CAPTURE FAIL queens=%h enemy=%h got=%h exp=%h", queens, enemy, captures, attacks & enemy);
             end
         end
 

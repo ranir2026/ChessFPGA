@@ -4,12 +4,16 @@ module tb_rook;
 
     reg  [63:0] rooks;
     reg  [63:0] occ;
+    reg  [63:0] enemy;
     wire [63:0] attacks;
+    wire [63:0] captures;
 
     rook_attacks dut (
         .rooks(rooks),
         .occ(occ),
-        .attacks(attacks)
+        .enemy_occ(enemy),
+        .attacks(attacks),
+        .captures(captures)
     );
 
     reg  [63:0] expected;
@@ -137,6 +141,18 @@ module tb_rook;
             if (attacks !== expected) begin
                 errors = errors + 1;
                 $display("RANDOM FAIL rooks=%h occ=%h got=%h exp=%h", rooks, occ, attacks, expected);
+            end
+        end
+
+        // test 7 - captures are the attacks that land on enemy pieces
+        for (t = 0; t < 1000; t = t + 1) begin
+            rooks = {$random, $random};
+            occ   = {$random, $random};
+            enemy = {$random, $random};
+            #1;
+            if (captures !== (attacks & enemy)) begin
+                errors = errors + 1;
+                $display("CAPTURE FAIL rooks=%h enemy=%h got=%h exp=%h", rooks, enemy, captures, attacks & enemy);
             end
         end
 

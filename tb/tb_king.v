@@ -3,11 +3,15 @@
 module tb_king;
 
     reg  [63:0] kings;
+    reg  [63:0] enemy;
     wire [63:0] attacks;
+    wire [63:0] captures;
 
     king_attacks dut (
         .kings(kings),
-        .attacks(attacks)
+        .enemy_occ(enemy),
+        .attacks(attacks),
+        .captures(captures)
     );
 
      reg  [63:0] expected;
@@ -87,6 +91,17 @@ module tb_king;
         if (attacks !== 64'b0) begin
             errors = errors + 1;
             $display("EMPTY FAIL: got %h", attacks);
+        end
+
+        // test 4 - captures are the attacks that land on enemy pieces
+        for (t = 0; t < 1000; t = t + 1) begin
+            kings = {$random, $random};
+            enemy = {$random, $random};
+            #1;
+            if (captures !== (attacks & enemy)) begin
+                errors = errors + 1;
+                $display("CAPTURE FAIL kings=%h enemy=%h got=%h exp=%h", kings, enemy, captures, attacks & enemy);
+            end
         end
 
         // display results

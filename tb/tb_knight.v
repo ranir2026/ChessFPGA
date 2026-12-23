@@ -3,11 +3,15 @@
 module tb_knight;
 
     reg  [63:0] knights;
+    reg  [63:0] enemy;
     wire [63:0] attacks;
+    wire [63:0] captures;
 
     knight_attacks dut (
         .knights(knights),
-        .attacks(attacks)
+        .enemy_occ(enemy),
+        .attacks(attacks),
+        .captures(captures)
     );
 
     reg  [63:0] expected;
@@ -100,6 +104,17 @@ module tb_knight;
             if (attacks !== expected) begin
                 errors = errors + 1;
                 $display("RANDOM FAIL knights=%h got=%h exp=%h", knights, attacks, expected);
+            end
+        end
+
+        // test 5 - captures are the attacks that land on enemy pieces
+        for (t = 0; t < 1000; t = t + 1) begin
+            knights = {$random, $random};
+            enemy   = {$random, $random};
+            #1;
+            if (captures !== (attacks & enemy)) begin
+                errors = errors + 1;
+                $display("CAPTURE FAIL knights=%h enemy=%h got=%h exp=%h", knights, enemy, captures, attacks & enemy);
             end
         end
 

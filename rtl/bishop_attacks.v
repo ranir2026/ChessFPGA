@@ -1,7 +1,9 @@
 module bishop_attacks (
-    input  wire [63:0] bishops, // every bishop
-    input  wire [63:0] occ, // every blocker
-    output wire [63:0] attacks // squares attacked by any bishop, first blocker included
+    input  wire [63:0] bishops,
+    input  wire [63:0] occ, // blockers
+    input  wire [63:0] enemy_occ, // enemy pieces
+    output wire [63:0] attacks, // squares attacked by any bishop, first blocker included
+    output wire [63:0] captures
 );
 
     /*
@@ -45,5 +47,7 @@ module bishop_attacks (
     );
 
     assign attacks = ne_attacks | nw_attacks | se_attacks | sw_attacks;
+
+    assign captures = attacks & enemy_occ;
 
 endmodule

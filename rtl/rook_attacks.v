@@ -1,7 +1,9 @@
 module rook_attacks (
-    input  wire [63:0] rooks, // every rook on the board
-    input  wire [63:0] occ, // every occupied square (blockers)
-    output wire [63:0] attacks // squares attacked by any rook (the first blocker is included)
+    input  wire [63:0] rooks,
+    input  wire [63:0] occ, // blockers (occupied squares)
+    input  wire [63:0] enemy_occ, // enemy pieces
+    output wire [63:0] attacks, // squares attacked by any rook (the first blocker is included)
+    output wire [63:0] captures
 );
 
     /*
@@ -45,5 +47,7 @@ module rook_attacks (
     );
 
     assign attacks = east_attacks | west_attacks | north_attacks | south_attacks;
+
+    assign captures = attacks & enemy_occ;
 
 endmodule
