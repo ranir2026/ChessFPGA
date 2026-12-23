@@ -14,6 +14,8 @@ module move_gen #(
     input wire [63:0] enemy_occ, // enemy pieces
     input wire [63:0] enemy_pawns, // enemy pawns
     input wire [63:0] ep_target, // en passant square from the last move, 0 if none
+    input wire [3:0] castle_rights, // {black queenside, black kingside, white queenside, white kingside}
+    input wire [63:0] enemy_attacks, // every square the enemy attacks (from attack_map)
     input wire move_ready, // consumer accepts the current move
     
     output wire move_valid, // a move is on move_data
@@ -30,7 +32,7 @@ module move_gen #(
     localparam [63:0] RANK8 = 64'hFF00_0000_0000_0000;
     localparam [63:0] LAST_RANK = WHITE ? RANK8 : RANK1; // promotion rank for this side
 
-    localparam [4:0] LAST_PASS = 5'd21; // 21 passes total
+    localparam [4:0] LAST_PASS = 5'd23; // 24 passes total (0-23)
 
     // state numbers
     localparam [2:0] S_IDLE = 3'd0;
@@ -53,7 +55,7 @@ module move_gen #(
             5'd2, 5'd3: group_now = own_bishops;
             5'd4, 5'd5: group_now = own_rooks;
             5'd6, 5'd7: group_now = own_queens;
-            5'd8, 5'd9: group_now = own_king;
+            5'd8, 5'd9, 5'd22, 5'd23: group_now = own_king; // castling starts from the king
             default: group_now = own_pawns;
         endcase
     end
@@ -92,6 +94,15 @@ module move_gen #(
         .ep_removed(pw_removed), .single_pushes(pw_single), .double_pushes(pw_double)
     );
 
+    // castling: the king's target squares, given the castling rights and the current king square
+    wire [63:0] ks_target, qs_target;
+    castle_gen #(.WHITE(WHITE)) castling (
+        .king(cur), .rooks(own_rooks), .occ(occ), .enemy_attacks(enemy_attacks),
+        .can_kingside(WHITE ? castle_rights[0] : castle_rights[2]),
+        .can_queenside(WHITE ? castle_rights[1] : castle_rights[3]),
+        .kingside_target(ks_target), .queenside_target(qs_target)
+    );
+
     // targets for the current pass and source, plus the kind of move for that pass
     reg [63:0] targets;
     reg [3:0]  kind;
@@ -113,7 +124,9 @@ module move_gen #(
             5'd12: targets = pw_cap & ~LAST_RANK;    // pawn capture
             5'd13: targets = pw_ep;                  // en passant
             5'd14, 5'd15, 5'd16, 5'd17: targets = pw_single & LAST_RANK;  // promotion push (N, B, R, Q)
-            default: targets = pw_cap & LAST_RANK;     // promotion capture (N, B, R, Q)
+            5'd18, 5'd19, 5'd20, 5'd21: targets = pw_cap & LAST_RANK;     // promotion capture (N, B, R, Q)
+            5'd22: targets = ks_target;              // kingside castle
+            default: targets = qs_target;            // queenside castle
         endcase
     end
 
@@ -142,7 +155,11 @@ module move_gen #(
             5'd18: kind = 4'd8;   // promote to knight with capture
             5'd19: kind = 4'd9;
             5'd20: kind = 4'd10;
-            default: kind = 4'd11;
+            5'd21: kind = 4'd11;
+
+            // castling starts here
+            5'd22: kind = 4'd12;  // kingside castle
+            default: kind = 4'd13; // queenside castle
         endcase
     end
 

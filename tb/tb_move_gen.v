@@ -21,11 +21,19 @@ module tb_move_gen;
     wire        w_valid, b_valid, w_done, b_done;
     wire [15:0] w_data, b_data;
 
+    // castling rights {black queenside, black kingside, white queenside, white kingside}
+    reg  [3:0]  castle;
+    reg         side_white;     // which side is being generated right now
+    wire [63:0] am_w_att, am_b_att;
+    wire [63:0] enemy_att = side_white ? am_b_att : am_w_att; // enemy attacks for the side being run
+    reg  [63:0] refatt;         // software reference for the enemy attack set
+
     move_gen #(.WHITE(1)) gen_w (
         .clk(clk), .rst(rst), .start(start_w),
         .own_knights(own_kn), .own_bishops(own_bi), .own_rooks(own_ro),
         .own_queens(own_qu), .own_king(own_ki), .own_pawns(own_pw),
         .occ(occ), .enemy_occ(enemy_occ), .enemy_pawns(enemy_pawns), .ep_target(ep),
+        .castle_rights(castle), .enemy_attacks(enemy_att),
         .move_ready(ready), .move_valid(w_valid), .move_data(w_data), .done(w_done)
     );
 
@@ -34,7 +42,19 @@ module tb_move_gen;
         .own_knights(own_kn), .own_bishops(own_bi), .own_rooks(own_ro),
         .own_queens(own_qu), .own_king(own_ki), .own_pawns(own_pw),
         .occ(occ), .enemy_occ(enemy_occ), .enemy_pawns(enemy_pawns), .ep_target(ep),
+        .castle_rights(castle), .enemy_attacks(enemy_att),
         .move_ready(ready), .move_valid(b_valid), .move_data(b_data), .done(b_done)
+    );
+
+    // the two sides' attack maps, built by the hardware under test
+    attack_map #(.WHITE(1)) am_w (
+        .knights(w_kn), .bishops(w_bi), .rooks(w_ro), .queens(w_qu), .king(w_ki), .pawns(w_pw),
+        .occ(occ), .attacks(am_w_att)
+    );
+
+    attack_map #(.WHITE(0)) am_b (
+        .knights(b_kn), .bishops(b_bi), .rooks(b_ro), .queens(b_qu), .king(b_ki), .pawns(b_pw),
+        .occ(occ), .attacks(am_b_att)
     );
 
     parameter NRAND = 200;
@@ -61,6 +81,7 @@ module tb_move_gen;
                 13: kind_of = 3;                  // en passant
                 14: kind_of = 4;  15: kind_of = 5;  16: kind_of = 6;  17: kind_of = 7;
                 18: kind_of = 8;  19: kind_of = 9;  20: kind_of = 10; 21: kind_of = 11;
+                22: kind_of = 12; 23: kind_of = 13;                 // castling
                 default: kind_of = 0;             // quiet
             endcase
         end
@@ -100,6 +121,40 @@ module tb_move_gen;
         end
     endtask
 
+    // software reference: every square the pieces of one side attack (pieces_white selects the side)
+    task ref_side_attacks(input integer pieces_white);
+        integer s, row, col, dr, df, rr, ff;
+        reg [63:0] kn, bi, ro, qu, ki, pw;
+        begin
+            refatt = 64'd0;
+            occ_all = occ;
+            kn = pieces_white ? w_kn : b_kn;
+            bi = pieces_white ? w_bi : b_bi;
+            ro = pieces_white ? w_ro : b_ro;
+            qu = pieces_white ? w_qu : b_qu;
+            ki = pieces_white ? w_ki : b_ki;
+            pw = pieces_white ? w_pw : b_pw;
+            for (s = 0; s < 64; s = s + 1) begin
+                if (kn[s]) begin compute_att(s, 0); refatt = refatt | att; end
+                if (bi[s]) begin compute_att(s, 1); refatt = refatt | att; end
+                if (ro[s]) begin compute_att(s, 2); refatt = refatt | att; end
+                if (qu[s]) begin compute_att(s, 3); refatt = refatt | att; end
+                if (ki[s]) begin compute_att(s, 4); refatt = refatt | att; end
+                if (pw[s]) begin
+                    row = s / 8;
+                    col = s % 8;
+                    dr = pieces_white ? 1 : -1;
+                    for (df = -1; df <= 1; df = df + 2) begin
+                        rr = row + dr;
+                        ff = col + df;
+                        if (rr >= 0 && rr < 8 && ff >= 0 && ff < 8)
+                            refatt[rr*8 + ff] = 1'b1;
+                    end
+                end
+            end
+        end
+    endtask
+
     // software reference: every move for the side whose pieces are currently on the shared inputs
     task ref_moves(input integer white);
         integer p, s, t, typ, row, col, dr, df, rr, ff, k;
@@ -109,13 +164,14 @@ module tb_move_gen;
             occ_all = occ;
             LAST = white ? 64'hFF00_0000_0000_0000 : 64'h0000_0000_0000_00FF;
             dr = white ? 1 : -1;
-            for (p = 0; p < 22; p = p + 1) begin
+            ref_side_attacks(white ? 0 : 1); // the enemy's attacks, needed for castling
+            for (p = 0; p < 24; p = p + 1) begin
                 case (p)
                     0, 1: grp = own_kn;
                     2, 3: grp = own_bi;
                     4, 5: grp = own_ro;
                     6, 7: grp = own_qu;
-                    8, 9: grp = own_ki;
+                    8, 9, 22, 23: grp = own_ki;
                     default: grp = own_pw;
                 endcase
                 for (s = 0; s < 64; s = s + 1)
@@ -128,6 +184,19 @@ module tb_move_gen;
                             qt   = att & ~occ;
                             capt = att & enemy_occ;
                             T = (p % 2 == 0) ? qt : capt;
+                        end else if (p >= 22) begin
+                            // castling: only from the king's home square, with the right, rook, empty path and safe squares
+                            T = 64'd0;
+                            if (s == (white ? 4 : 60)) begin
+                                if (p == 22 && castle[white ? 0 : 2] && own_ro[white ? 7 : 63]
+                                    && !occ[white ? 5 : 61] && !occ[white ? 6 : 62]
+                                    && !refatt[s] && !refatt[white ? 5 : 61] && !refatt[white ? 6 : 62])
+                                    T = 64'd1 << (white ? 6 : 62);
+                                if (p == 23 && castle[white ? 1 : 3] && own_ro[white ? 0 : 56]
+                                    && !occ[white ? 1 : 57] && !occ[white ? 2 : 58] && !occ[white ? 3 : 59]
+                                    && !refatt[s] && !refatt[white ? 3 : 59] && !refatt[white ? 2 : 58])
+                                    T = 64'd1 << (white ? 2 : 58);
+                            end
                         end else begin
                             pdiag = 64'd0; psingle = 64'd0; pdouble = 64'd0;
                             for (df = -1; df <= 1; df = df + 2) begin
@@ -172,6 +241,7 @@ module tb_move_gen;
             wa = w_kn | w_bi | w_ro | w_qu | w_ki | w_pw;
             ba = b_kn | b_bi | b_ro | b_qu | b_ki | b_pw;
             occ = wa | ba;
+            side_white = white;
             if (white) begin
                 own_kn = w_kn; own_bi = w_bi; own_ro = w_ro; own_qu = w_qu; own_ki = w_ki; own_pw = w_pw;
                 enemy_occ = ba; enemy_pawns = b_pw;
@@ -222,6 +292,12 @@ module tb_move_gen;
     // compare the hardware moves with the reference, ignoring order
     task check_side(input integer white, input [8*16-1:0] label);
         begin
+            // the attack map built by the hardware must match the software reference
+            ref_side_attacks(white ? 0 : 1);
+            if (enemy_att !== refatt) begin
+                errors = errors + 1;
+                $display("ATTACK MAP MISMATCH %0s: got %h expected %h", label, enemy_att, refatt);
+            end
             ref_moves(white);
             if (nhw != nref) begin
                 errors = errors + 1;
@@ -275,6 +351,9 @@ module tb_move_gen;
                     end
                 end
             end
+            // random castling rights on every position
+            castle = {$random} % 16;
+
             // an en passant square on one third of the positions
             ep = ({$random} % 3 == 0) ? (64'd1 << ({$random} % 64)) : 64'd0;
         end
@@ -336,7 +415,31 @@ module tb_move_gen;
             $display("START COUNT: expected 20 black moves, got %0d", nhw);
         end
 
-        // test 3 - random positions, both sides
+        // test 3 - castling: white king e1 with both rooks home and a clear path; black king d8 out of the way
+        w_kn = 0; w_bi = 0; w_qu = 0; w_pw = 0; b_kn = 0; b_bi = 0; b_ro = 0; b_qu = 0; b_pw = 0;
+        w_ki = 64'h0000_0000_0000_0010; // e1
+        w_ro = 64'h0000_0000_0000_0081; // a1, h1
+        b_ki = 64'h0800_0000_0000_0000; // d8
+        ep = 64'd0;
+        castle = 4'b0011; // white may castle both ways
+        set_side(1);
+        run_side(1);
+        check_side(1, "castle-white");
+        // the moves must include both castles: kind 12 to g1 and kind 13 to c1
+        begin : castle_check
+            integer hit_k, hit_q;
+            hit_k = 0; hit_q = 0;
+            for (i = 0; i < nhw; i = i + 1) begin
+                if (hw_key[i] == ((12 << 12) | (6 << 6) | 4)) hit_k = 1;
+                if (hw_key[i] == ((13 << 12) | (2 << 6) | 4)) hit_q = 1;
+            end
+            if (!hit_k || !hit_q) begin
+                errors = errors + 1;
+                $display("CASTLE MOVES MISSING: kingside=%0d queenside=%0d", hit_k, hit_q);
+            end
+        end
+
+        // test 4 - random positions, both sides
         for (rep = 0; rep < NRAND; rep = rep + 1) begin
             gen_random;
             set_side(1);
