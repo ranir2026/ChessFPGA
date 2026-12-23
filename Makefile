@@ -1,6 +1,6 @@
 SHELL := bash
 
-MODULES := knight king rook
+MODULES := knight king rook bishop
 
 # shared RTL that some modules instantiate
 COMMON_RTL := rtl/ray_fill.v
