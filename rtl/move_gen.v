@@ -57,6 +57,48 @@ module move_gen #(
     // how many kinds this pass has for one source: 2 for a piece (quiet, capture), 12 for a pawn, 1 for castling
     wire [3:0] kmax = (pass == 5'd5) ? 4'd12 : (pass >= 5'd6) ? 4'd1 : 4'd2;
 
+    // the source set of the next pass, loaded when this pass runs out (saves a load cycle per pass)
+    wire [4:0] pass_plus = pass + 5'd1;
+    reg [63:0] group_next;
+    always @* begin
+        case (pass_plus)
+            5'd0: group_next = own_knights;
+            5'd1: group_next = own_bishops;
+            5'd2: group_next = own_rooks;
+            5'd3: group_next = own_queens;
+            5'd4, 5'd6, 5'd7: group_next = own_king;
+            default: group_next = own_pawns;
+        endcase
+    end
+
+    // pawn kinds that have any target for any of our pawns in this position (only used in the pawn pass)
+    wire [63:0] pa_att, pa_cap, pa_ep, pa_rem, pa_single, pa_double;
+    pawn_attacks #(.WHITE(WHITE)) pawn_any (
+        .pawns(own_pawns), .enemy_pawns(enemy_pawns), .enemy_occ(enemy_occ), .occ(occ),
+        .ep_target(ep_target), .attacks(pa_att), .captures(pa_cap), .ep_captures(pa_ep),
+        .ep_removed(pa_rem), .single_pushes(pa_single), .double_pushes(pa_double)
+    );
+
+    wire [11:0] kind_any;
+    assign kind_any[0]   = |(pa_single & ~LAST_RANK);
+    assign kind_any[1]   = |pa_double;
+    assign kind_any[2]   = |(pa_cap & ~LAST_RANK);
+    assign kind_any[3]   = |pa_ep;
+    assign kind_any[7:4] = {4{|(pa_single & LAST_RANK)}};
+    assign kind_any[11:8] = {4{|(pa_cap & LAST_RANK)}};
+
+    // in the pawn pass, kinds that have no target for any pawn are skipped; other passes skip nothing
+    wire [11:0] kind_eff = (pass == 5'd5) ? kind_any : 12'hFFF;
+
+    // the first kind at or after kidx that might have targets (12 if none)
+    reg [3:0] next_kidx;
+    integer j;
+    always @* begin
+        next_kidx = 4'd12;
+        for (j = 11; j >= 0; j = j - 1)
+            if ((j >= kidx) && kind_eff[j]) next_kidx = j;
+    end
+
     // which pieces are the sources for each pass
     reg [63:0] group_now;
     always @* begin
@@ -230,8 +272,10 @@ module move_gen #(
                         if (pass == LAST_PASS)
                             state <= S_FINISH;      // that was the last pass
                         else begin
-                            pass  <= pass + 5'd1;   // move on to the next pass
-                            state <= S_LOAD;        // and load its pieces
+                            pass     <= pass + 5'd1; // move on to the next pass
+                            src_left <= group_next;  // and load its pieces right away
+                            kidx     <= 4'd0;
+                            state    <= S_PICK;
                         end
                     end else begin
                         // at least one piece left: select the lowest one as the current source
@@ -246,6 +290,8 @@ module move_gen #(
                         src_left <= src_left & (src_left - 64'd1); // this piece is finished
                         kidx     <= 4'd0;
                         state    <= S_PICK;
+                    end else if (next_kidx != kidx) begin
+                        kidx <= next_kidx;       // skip kinds that have no target anywhere
                     end else if (targets != 64'd0) begin
                         state <= S_START;
                     end else begin
