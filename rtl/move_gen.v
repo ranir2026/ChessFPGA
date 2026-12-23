@@ -1,0 +1,237 @@
+module move_gen #(
+    parameter WHITE = 1 // 1 = generate white moves, 0 = black moves
+) (
+    input wire clk,
+    input wire rst, // synchronous reset, active high
+    input wire start, // begin generating moves for this position (ignored while busy)
+    input wire [63:0] own_knights,
+    input wire [63:0] own_bishops,
+    input wire [63:0] own_rooks,
+    input wire [63:0] own_queens,
+    input wire [63:0] own_king,
+    input wire [63:0] own_pawns,
+    input wire [63:0] occ, // occupied squares
+    input wire [63:0] enemy_occ, // enemy pieces
+    input wire [63:0] enemy_pawns, // enemy pawns
+    input wire [63:0] ep_target, // en passant square from the last move, 0 if none
+    input wire move_ready, // consumer accepts the current move
+    
+    output wire move_valid, // a move is on move_data
+    output wire [15:0] move_data, // {kind, to, from}
+    output wire done // one-cycle pulse when every move has been emitted
+);
+
+    /*
+    generator functions in "passes" - each pass is one kind of move for one piece type, i.e. knight quiet, knight capture, bishop quiet, bishop capture... etc... then pawn pushes, double push, etc
+    within each pass, the source's targets are given to the serializer which emits one move per handshake before moving on
+    */
+
+    localparam [63:0] RANK1 = 64'h0000_0000_0000_00FF;
+    localparam [63:0] RANK8 = 64'hFF00_0000_0000_0000;
+    localparam [63:0] LAST_RANK = WHITE ? RANK8 : RANK1; // promotion rank for this side
+
+    localparam [4:0] LAST_PASS = 5'd21; // 21 passes total
+
+    // state numbers
+    localparam [2:0] S_IDLE = 3'd0;
+    localparam [2:0] S_LOAD = 3'd1; // load the source set for this pass
+    localparam [2:0] S_PICK = 3'd2; // choose the next source, or move to the next pass
+    localparam [2:0] S_START = 3'd3; // start the serializer on this source
+    localparam [2:0] S_WAIT = 3'd4; // wait until the serializer has emitted all targets
+    localparam [2:0] S_FINISH = 3'd5;
+
+    reg [2:0] state;
+    reg [4:0] pass;
+    reg [63:0] src_left; // on this pass, the sources that havent been handled yet
+    reg [63:0] cur; // current source being handled
+
+    // which pieces are the sources for each pass
+    reg [63:0] group_now;
+    always @* begin
+        case (pass)
+            5'd0, 5'd1: group_now = own_knights;
+            5'd2, 5'd3: group_now = own_bishops;
+            5'd4, 5'd5: group_now = own_rooks;
+            5'd6, 5'd7: group_now = own_queens;
+            5'd8, 5'd9: group_now = own_king;
+            default: group_now = own_pawns;
+        endcase
+    end
+
+    // piece attack maps for the single source in cur
+    wire [63:0] kn_att, kn_cap;
+    wire [63:0] bi_att, bi_cap;
+    wire [63:0] ro_att, ro_cap;
+    wire [63:0] qu_att, qu_cap;
+    wire [63:0] ki_att, ki_cap;
+    wire [63:0] pw_att, pw_cap, pw_ep, pw_single, pw_double, pw_removed;
+
+    knight_attacks knight (
+        .knights(cur), .enemy_occ(enemy_occ), .attacks(kn_att), .captures(kn_cap)
+    );
+
+    bishop_attacks bishop (
+        .bishops(cur), .occ(occ), .enemy_occ(enemy_occ), .attacks(bi_att), .captures(bi_cap)
+    );
+
+    rook_attacks rook (
+        .rooks(cur), .occ(occ), .enemy_occ(enemy_occ), .attacks(ro_att), .captures(ro_cap)
+    );
+
+    queen_attacks queen (
+        .queens(cur), .occ(occ), .enemy_occ(enemy_occ), .attacks(qu_att), .captures(qu_cap)
+    );
+
+    king_attacks king (
+        .kings(cur), .enemy_occ(enemy_occ), .attacks(ki_att), .captures(ki_cap)
+    );
+
+    pawn_attacks #(.WHITE(WHITE)) pawn (
+        .pawns(cur), .enemy_pawns(enemy_pawns), .enemy_occ(enemy_occ), .occ(occ),
+        .ep_target(ep_target), .attacks(pw_att), .captures(pw_cap), .ep_captures(pw_ep),
+        .ep_removed(pw_removed), .single_pushes(pw_single), .double_pushes(pw_double)
+    );
+
+    // targets for the current pass and source, plus the kind of move for that pass
+    reg [63:0] targets;
+    reg [3:0]  kind;
+
+    always @* begin
+        case (pass)
+            5'd0:  targets = kn_att & ~occ;     // knight quiet
+            5'd1:  targets = kn_cap;            // knight capture
+            5'd2:  targets = bi_att & ~occ;     // bishop quiet
+            5'd3:  targets = bi_cap;            // bishop capture
+            5'd4:  targets = ro_att & ~occ;     // rook quiet
+            5'd5:  targets = ro_cap;            // rook capture
+            5'd6:  targets = qu_att & ~occ;     // queen quiet
+            5'd7:  targets = qu_cap;            // queen capture
+            5'd8:  targets = ki_att & ~occ;     // king quiet
+            5'd9:  targets = ki_cap;            // king capture
+            5'd10: targets = pw_single & ~LAST_RANK; // pawn push
+            5'd11: targets = pw_double;              // pawn double push
+            5'd12: targets = pw_cap & ~LAST_RANK;    // pawn capture
+            5'd13: targets = pw_ep;                  // en passant
+            5'd14, 5'd15, 5'd16, 5'd17: targets = pw_single & LAST_RANK;  // promotion push (N, B, R, Q)
+            default: targets = pw_cap & LAST_RANK;     // promotion capture (N, B, R, Q)
+        endcase
+    end
+
+    always @* begin
+        case (pass)
+            5'd0:  kind = 4'd0;   // quiet
+            5'd1:  kind = 4'd2;   // capture
+            5'd2:  kind = 4'd0;
+            5'd3:  kind = 4'd2;
+            5'd4:  kind = 4'd0;
+            5'd5:  kind = 4'd2;
+            5'd6:  kind = 4'd0;
+            5'd7:  kind = 4'd2;
+            5'd8:  kind = 4'd0;
+            5'd9:  kind = 4'd2;
+
+            // pawns start here
+            5'd10: kind = 4'd0;
+            5'd11: kind = 4'd1;   // double push
+            5'd12: kind = 4'd2;
+            5'd13: kind = 4'd3;   // en passant
+            5'd14: kind = 4'd4;   // promote to knight
+            5'd15: kind = 4'd5;   // promote to bishop
+            5'd16: kind = 4'd6;   // promote to rook
+            5'd17: kind = 4'd7;   // promote to queen
+            5'd18: kind = 4'd8;   // promote to knight with capture
+            5'd19: kind = 4'd9;
+            5'd20: kind = 4'd10;
+            default: kind = 4'd11;
+        endcase
+    end
+
+    // index of the source square in cur - cur is a number with only one bit set to 1
+    reg [5:0] from_idx;
+    integer i;
+    always @* begin
+        from_idx = 6'd0;
+        for (i = 63; i >= 0; i = i - 1)
+            if (cur[i]) from_idx = i[5:0];
+    end
+
+    // serializer turns this source's targets into moves
+    wire ser_done;
+    move_serializer ser (
+        .clk(clk),
+        .rst(rst),
+        .start(state == S_START),
+        .targets(targets),
+        .from(from_idx),
+        .kind(kind),
+        .move_ready(move_ready),
+        .move_valid(move_valid),
+        .move_data(move_data),
+        .done(ser_done)
+    );
+
+    assign done = (state == S_FINISH);
+
+    // runs on every clock tick; each tick moves the state machine at most one step
+    always @(posedge clk) begin
+        if (rst) begin
+            state    <= S_IDLE;  // reset: go idle and clear the counters
+            pass     <= 5'd0;    // start from the first pass next time
+            src_left <= 64'd0;   // no sources left to handle
+            cur      <= 64'd0;   // no source selected
+        end else begin
+            case (state)
+                S_IDLE: begin
+                    // wait for a request; ignore everything else until then
+                    if (start) begin
+                        pass  <= 5'd0;   // begin at pass 0
+                        state <= S_LOAD;
+                    end
+                end
+
+                S_LOAD: begin
+                    // load every piece of this pass's type into src_left (group_now depends on pass)
+                    src_left <= group_now;
+                    state    <= S_PICK;
+                end
+
+                S_PICK: begin
+                    if (src_left == 64'd0) begin
+                        // no pieces left in this pass
+                        if (pass == LAST_PASS)
+                            state <= S_FINISH;      // that was the last pass
+                        else begin
+                            pass  <= pass + 5'd1;   // move on to the next pass
+                            state <= S_LOAD;        // and load its pieces
+                        end
+                    end else begin
+                        // at least one piece left: select the lowest one as the current source
+                        cur   <= src_left & (~src_left + 64'd1); // lowest set bit of src_left
+                        state <= S_START;
+                    end
+                end
+
+                S_START: begin
+                    // one tick: this is when start is high for the serializer (see state == S_START above)
+                    state <= S_WAIT;
+                end
+
+                S_WAIT: begin
+                    // stay here until the serializer has emitted every target of cur
+                    if (ser_done) begin
+                        // remove the finished piece from the list (cur is the lowest bit of src_left)
+                        src_left <= src_left & (src_left - 64'd1);
+                        state    <= S_PICK;
+                    end
+                end
+
+                S_FINISH: begin
+                    state <= S_IDLE;
+                end
+
+                default: state <= S_IDLE;
+            endcase
+        end
+    end
+
+endmodule
