@@ -32,7 +32,9 @@ module move_gen #(
     localparam [63:0] RANK8 = 64'hFF00_0000_0000_0000;
     localparam [63:0] LAST_RANK = WHITE ? RANK8 : RANK1; // promotion rank for this side
 
-    localparam [4:0] LAST_PASS = 5'd23; // 24 passes total (0-23)
+    // passes: 0 knights, 1 bishops, 2 rooks, 3 queens, 4 king, 5 pawns, 6-7 castling
+    // every piece is visited once per pass; its kinds (quiet and capture, or the 12 pawn kinds) are handled inside the visit
+    localparam [4:0] LAST_PASS = 5'd7;
 
     // state numbers
     localparam [2:0] S_IDLE = 3'd0;
@@ -41,21 +43,29 @@ module move_gen #(
     localparam [2:0] S_START = 3'd3; // start the serializer on this source
     localparam [2:0] S_WAIT = 3'd4; // wait until the serializer has emitted all targets
     localparam [2:0] S_FINISH = 3'd5;
+    localparam [2:0] S_KIND = 3'd6; // pawn pass only: choose the next kind of move for the current pawn
 
     reg [2:0] state;
     reg [4:0] pass;
     reg [63:0] src_left; // on this pass, the sources that havent been handled yet
     reg [63:0] cur; // current source being handled
+    reg [3:0] kidx; // which kind of move is next for the current source
+
+    // the move kind number used by the case statements below (same numbering as before the pawn change)
+    wire [4:0] sel = (pass <= 5'd5) ? ({pass[3:0], 1'b0} + {1'b0, kidx}) : (pass == 5'd6) ? 5'd22 : 5'd23;
+
+    // how many kinds this pass has for one source: 2 for a piece (quiet, capture), 12 for a pawn, 1 for castling
+    wire [3:0] kmax = (pass == 5'd5) ? 4'd12 : (pass >= 5'd6) ? 4'd1 : 4'd2;
 
     // which pieces are the sources for each pass
     reg [63:0] group_now;
     always @* begin
         case (pass)
-            5'd0, 5'd1: group_now = own_knights;
-            5'd2, 5'd3: group_now = own_bishops;
-            5'd4, 5'd5: group_now = own_rooks;
-            5'd6, 5'd7: group_now = own_queens;
-            5'd8, 5'd9, 5'd22, 5'd23: group_now = own_king; // castling starts from the king
+            5'd0: group_now = own_knights;
+            5'd1: group_now = own_bishops;
+            5'd2: group_now = own_rooks;
+            5'd3: group_now = own_queens;
+            5'd4, 5'd6, 5'd7: group_now = own_king; // castling starts from the king
             default: group_now = own_pawns;
         endcase
     end
@@ -108,7 +118,7 @@ module move_gen #(
     reg [3:0]  kind;
 
     always @* begin
-        case (pass)
+        case (sel)
             5'd0:  targets = kn_att & ~occ;     // knight quiet
             5'd1:  targets = kn_cap;            // knight capture
             5'd2:  targets = bi_att & ~occ;     // bishop quiet
@@ -131,7 +141,7 @@ module move_gen #(
     end
 
     always @* begin
-        case (pass)
+        case (sel)
             5'd0:  kind = 4'd0;   // quiet
             5'd1:  kind = 4'd2;   // capture
             5'd2:  kind = 4'd0;
@@ -196,6 +206,7 @@ module move_gen #(
             pass     <= 5'd0;    // start from the first pass next time
             src_left <= 64'd0;   // no sources left to handle
             cur      <= 64'd0;   // no source selected
+            kidx     <= 4'd0;
         end else begin
             case (state)
                 S_IDLE: begin
@@ -209,6 +220,7 @@ module move_gen #(
                 S_LOAD: begin
                     // load every piece of this pass's type into src_left (group_now depends on pass)
                     src_left <= group_now;
+                    kidx     <= 4'd0;
                     state    <= S_PICK;
                 end
 
@@ -224,7 +236,20 @@ module move_gen #(
                     end else begin
                         // at least one piece left: select the lowest one as the current source
                         cur   <= src_left & (~src_left + 64'd1); // lowest set bit of src_left
+                        state <= S_KIND;
+                    end
+                end
+
+                S_KIND: begin
+                    // all kinds for this source, skipping kinds with no targets
+                    if (kidx == kmax) begin
+                        src_left <= src_left & (src_left - 64'd1); // this piece is finished
+                        kidx     <= 4'd0;
+                        state    <= S_PICK;
+                    end else if (targets != 64'd0) begin
                         state <= S_START;
+                    end else begin
+                        kidx <= kidx + 4'd1;
                     end
                 end
 
@@ -236,9 +261,9 @@ module move_gen #(
                 S_WAIT: begin
                     // stay here until the serializer has emitted every target of cur
                     if (ser_done) begin
-                        // remove the finished piece from the list (cur is the lowest bit of src_left)
-                        src_left <= src_left & (src_left - 64'd1);
-                        state    <= S_PICK;
+                        // go on to the next kind for the same source
+                        kidx  <= kidx + 4'd1;
+                        state <= S_KIND;
                     end
                 end
 
