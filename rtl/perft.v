@@ -23,12 +23,14 @@ module perft (
     localparam [2:0] S_APPLY = 3'd3; // save the position and play the chosen move
     localparam [2:0] S_RETURN = 3'd4; // go up one level, restoring that level's position
     localparam [2:0] S_FINISH = 3'd5;
+    localparam [2:0] S_NEXT = 3'd6; // take the next recorded move of this node (or leave it)
 
     reg [2:0] st;
     reg [1:0] lvl; // 0, 1, 2
     reg [7:0] idx [0:2]; // index of the next legal move to try at each level
     reg [7:0] seen; // legal moves seen so far at this node
-    reg found; // the move with index idx[lvl] has been seen
+    reg [15:0] legal_buf [0:511]; // legal moves recorded at levels 0 and 1 (256 slots each)
+    reg [7:0] nmoves [0:1]; // how many legal moves levels 0 and 1 have
     reg [15:0] chosen; // that move
     reg [31:0] total;
     reg [836:0] saved [0:1]; // saved positions for levels 0 and 1
@@ -132,7 +134,6 @@ module perft (
             st <= S_IDLE;
             lvl <= 2'd0;
             total <= 32'd0;
-            found <= 1'b0;
         end else begin
             case (st)
                 S_IDLE: begin
@@ -146,27 +147,23 @@ module perft (
 
                 S_START: begin
                     seen <= 8'd0;
-                    found <= 1'b0;
                     st <= S_SCAN;
                 end
 
                 S_SCAN: begin
-                    if (legal_valid) begin
-                        if (lvl == 2'd2) begin
-                            total <= total + 32'd1; // depth 3: count, do not play
-                        end else begin
-                            if (seen == idx[lvl]) begin
-                                found <= 1'b1;
-                                chosen <= legal_data;
-                            end
-                            seen <= seen + 8'd1;
-                        end
+                    if (legal_valid && lvl == 2'd2)
+                        total <= total + 32'd1; // depth 3: count, do not play
+                    if (legal_valid && lvl != 2'd2) begin
+                        legal_buf[{lvl[0], seen}] <= legal_data; // record the move for this node
+                        seen <= seen + 8'd1;
                     end
                     if (gen_done) begin
-                        if (lvl == 2'd2 || !found)
+                        if (lvl == 2'd2) begin
                             st <= S_RETURN;
-                        else
-                            st <= S_APPLY;
+                        end else begin
+                            nmoves[lvl[0]] <= seen;
+                            st <= S_NEXT;
+                        end
                     end
                 end
 
@@ -178,13 +175,20 @@ module perft (
                 end
 
                 S_RETURN: begin
-                    if (lvl == 2'd0) begin
+                    // the position is restored by load_now; the parent tries its next move
+                    lvl <= lvl - 2'd1;
+                    idx[lvl - 2'd1] <= idx[lvl - 2'd1] + 8'd1;
+                    st <= S_NEXT;
+                end
+
+                S_NEXT: begin
+                    if (idx[lvl] < nmoves[lvl[0]]) begin
+                        chosen <= legal_buf[{lvl[0], idx[lvl]}];
+                        st <= S_APPLY;
+                    end else if (lvl == 2'd0) begin
                         st <= S_FINISH;
                     end else begin
-                        // the position is restored by load_now; the parent tries its next move
-                        lvl <= lvl - 2'd1;
-                        idx[lvl - 2'd1] <= idx[lvl - 2'd1] + 8'd1;
-                        st <= S_START;
+                        st <= S_RETURN;
                     end
                 end
 
