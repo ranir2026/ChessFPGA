@@ -2,7 +2,7 @@ module perft (
     input wire clk,
     input wire rst, // game state goes back to starting position
     input wire start, // count the legal moves of the current position to depth 3
-    input wire load_start, // with start: load load_pos first instead of the current position
+    input wire load_start, // with start, load load_pos first instead of the current position
     input wire [836:0] load_pos, // position to load, packed as described below
 
     output wire done, // one-cycle pulse when the count is ready
@@ -10,11 +10,15 @@ module perft (
 );
 
     /*
-    looks at the move tree to depth 3 (player A moves, then B, then A) - and counts all leaf nodes
+    looks at the move tree to depth 3 (side to move plays, the other side replies, then the first side again) and counts all leaf nodes
 
-    Positions are saved as one vector:
+    positions are saved as one vector
       {white_to_move, ep, castle, b_pawns, b_king, b_queens, b_rooks, b_bishops, b_knights,
        w_pawns, w_king, w_queens, w_rooks, w_bishops, w_knights}
+
+    one generator and one legal filter are shared by both colors - when black is to move
+    the board is flipped rank by rank with the colors swapped, so the generator always
+    sees the side to move as white, and the moves are flipped back before they are used
     */
 
     localparam [2:0] S_IDLE = 3'd0;
@@ -24,16 +28,19 @@ module perft (
     localparam [2:0] S_RETURN = 3'd4; // go up one level, restoring that level's position
     localparam [2:0] S_FINISH = 3'd5;
     localparam [2:0] S_NEXT = 3'd6; // take the next recorded move of this node (or leave it)
+    localparam [2:0] S_WAIT = 3'd7; // let the registered reads settle
 
     reg [2:0] st;
     reg [1:0] lvl; // 0, 1, 2
     reg [7:0] idx [0:2]; // index of the next legal move to try at each level
     reg [7:0] seen; // legal moves seen so far at this node
     reg [15:0] legal_buf [0:511]; // legal moves recorded at levels 0 and 1 (256 slots each)
+    reg [15:0] rd_q; // registered read of legal_buf (block ram style)
     reg [7:0] nmoves [0:1]; // how many legal moves levels 0 and 1 have
     reg [15:0] chosen; // that move
     reg [31:0] total;
     reg [836:0] saved [0:1]; // saved positions for levels 0 and 1
+    reg [836:0] saved_q; // registered read of saved (block ram style)
 
     // the live position
     wire [63:0] w_kn, w_bi, w_ro, w_qu, w_ki, w_pw;
@@ -51,8 +58,6 @@ module perft (
     wire load_white = load_value[836];
 
     wire [63:0] occ_all = w_kn | w_bi | w_ro | w_qu | w_ki | w_pw | b_kn | b_bi | b_ro | b_qu | b_ki | b_pw;
-    wire [63:0] w_all = w_kn | w_bi | w_ro | w_qu | w_ki | w_pw;
-    wire [63:0] b_all = b_kn | b_bi | b_ro | b_qu | b_ki | b_pw;
 
     game_state position (
         .clk(clk), .rst(rst),
@@ -71,61 +76,71 @@ module perft (
         .castle(castle), .ep_target(ep), .white_to_move(white)
     );
 
-    // the legal moves for the side to move - one generator and filter per color
-    wire start_w = (st == S_START) && white;
-    wire start_b = (st == S_START) && !white;
-    wire take = (st == S_SCAN); // accept legal moves only while scanning
+    // flip a bitboard rank by rank (square n goes to n xor 56)
+    function [63:0] flip;
+        input [63:0] b;
+        flip = {b[7:0], b[15:8], b[23:16], b[31:24], b[39:32], b[47:40], b[55:48], b[63:56]};
+    endfunction
 
-    wire [63:0] att_b, att_w;
-    attack_map #(.WHITE(0)) map_b (
-        .knights(b_kn), .bishops(b_bi), .rooks(b_ro), .queens(b_qu), .king(b_ki), .pawns(b_pw),
-        .occ(occ_all), .attacks(att_b));
-    attack_map #(.WHITE(1)) map_w (
-        .knights(w_kn), .bishops(w_bi), .rooks(w_ro), .queens(w_qu), .king(w_ki), .pawns(w_pw),
-        .occ(occ_all), .attacks(att_w));
+    // the side to move is "own" and is always seen as white - black is flipped and swapped
+    wire [63:0] own_kn = white ? w_kn : flip(b_kn);
+    wire [63:0] own_bi = white ? w_bi : flip(b_bi);
+    wire [63:0] own_ro = white ? w_ro : flip(b_ro);
+    wire [63:0] own_qu = white ? w_qu : flip(b_qu);
+    wire [63:0] own_ki = white ? w_ki : flip(b_ki);
+    wire [63:0] own_pw = white ? w_pw : flip(b_pw);
 
-    wire gw_valid, gw_done, fw_in_ready, fw_valid;
-    wire [15:0] gw_data, fw_data;
-    move_gen #(.WHITE(1)) gen_w (
-        .clk(clk), .rst(rst), .start(start_w),
-        .own_knights(w_kn), .own_bishops(w_bi), .own_rooks(w_ro), .own_queens(w_qu),
-        .own_king(w_ki), .own_pawns(w_pw), .occ(occ_all), .enemy_occ(b_all), .enemy_pawns(b_pw),
-        .ep_target(ep), .castle_rights(castle), .enemy_attacks(att_b),
-        .move_ready(fw_in_ready), .move_valid(gw_valid), .move_data(gw_data), .done(gw_done));
-    legal_filter #(.WHITE(1)) filt_w (
-        .own_knights(w_kn), .own_bishops(w_bi), .own_rooks(w_ro), .own_queens(w_qu),
-        .own_king(w_ki), .own_pawns(w_pw),
-        .enemy_knights(b_kn), .enemy_bishops(b_bi), .enemy_rooks(b_ro), .enemy_queens(b_qu),
-        .enemy_king(b_ki), .enemy_pawns(b_pw),
-        .in_valid(gw_valid), .in_data(gw_data), .in_ready(fw_in_ready),
-        .out_valid(fw_valid), .out_data(fw_data), .out_ready(take));
+    wire [63:0] en_kn = white ? b_kn : flip(w_kn);
+    wire [63:0] en_bi = white ? b_bi : flip(w_bi);
+    wire [63:0] en_ro = white ? b_ro : flip(w_ro);
+    wire [63:0] en_qu = white ? b_qu : flip(w_qu);
+    wire [63:0] en_ki = white ? b_ki : flip(w_ki);
+    wire [63:0] en_pw = white ? b_pw : flip(w_pw);
 
-    wire gb_valid, gb_done, fb_in_ready, fb_valid;
-    wire [15:0] gb_data, fb_data;
-    move_gen #(.WHITE(0)) gen_b (
-        .clk(clk), .rst(rst), .start(start_b),
-        .own_knights(b_kn), .own_bishops(b_bi), .own_rooks(b_ro), .own_queens(b_qu),
-        .own_king(b_ki), .own_pawns(b_pw), .occ(occ_all), .enemy_occ(w_all), .enemy_pawns(w_pw),
-        .ep_target(ep), .castle_rights(castle), .enemy_attacks(att_w),
-        .move_ready(fb_in_ready), .move_valid(gb_valid), .move_data(gb_data), .done(gb_done));
-    legal_filter #(.WHITE(0)) filt_b (
-        .own_knights(b_kn), .own_bishops(b_bi), .own_rooks(b_ro), .own_queens(b_qu),
-        .own_king(b_ki), .own_pawns(b_pw),
-        .enemy_knights(w_kn), .enemy_bishops(w_bi), .enemy_rooks(w_ro), .enemy_queens(w_qu),
-        .enemy_king(w_ki), .enemy_pawns(w_pw),
-        .in_valid(gb_valid), .in_data(gb_data), .in_ready(fb_in_ready),
-        .out_valid(fb_valid), .out_data(fb_data), .out_ready(take));
+    wire [63:0] own_all = own_kn | own_bi | own_ro | own_qu | own_ki | own_pw;
+    wire [63:0] en_all = en_kn | en_bi | en_ro | en_qu | en_ki | en_pw;
+    wire [63:0] occ_view = own_all | en_all;
+    wire [63:0] ep_view = white ? ep : flip(ep);
+    // castle order is {black queenside, black kingside, white queenside, white kingside}
+    wire [3:0] castle_view = white ? castle : {castle[1:0], castle[3:2]};
 
-    // the generator and filter for the side to move
-    wire legal_valid = white ? fw_valid : fb_valid;
-    wire [15:0] legal_data = white ? fw_data : fb_data;
-    wire gen_done = white ? gw_done : gb_done;
+    wire [63:0] att_en;
+    attack_map #(.WHITE(0)) map_en (
+        .knights(en_kn), .bishops(en_bi), .rooks(en_ro), .queens(en_qu), .king(en_ki), .pawns(en_pw),
+        .occ(occ_view), .attacks(att_en));
+
+    wire gen_valid, gen_done, filt_in_ready, filt_valid;
+    wire [15:0] gen_data, filt_data;
+    move_gen #(.WHITE(1)) gen (
+        .clk(clk), .rst(rst), .start(st == S_START),
+        .own_knights(own_kn), .own_bishops(own_bi), .own_rooks(own_ro), .own_queens(own_qu),
+        .own_king(own_ki), .own_pawns(own_pw), .occ(occ_view), .enemy_occ(en_all), .enemy_pawns(en_pw),
+        .ep_target(ep_view), .castle_rights(castle_view), .enemy_attacks(att_en),
+        .move_ready(filt_in_ready), .move_valid(gen_valid), .move_data(gen_data), .done(gen_done));
+    legal_filter #(.WHITE(1)) filt (
+        .own_knights(own_kn), .own_bishops(own_bi), .own_rooks(own_ro), .own_queens(own_qu),
+        .own_king(own_ki), .own_pawns(own_pw),
+        .enemy_knights(en_kn), .enemy_bishops(en_bi), .enemy_rooks(en_ro), .enemy_queens(en_qu),
+        .enemy_king(en_ki), .enemy_pawns(en_pw),
+        .in_valid(gen_valid), .in_data(gen_data), .in_ready(filt_in_ready),
+        .out_valid(filt_valid), .out_data(filt_data), .out_ready(st == S_SCAN));
+
+    // moves come out in the flipped view when black is to move - from and to both xor 56
+    wire flipped = !white;
+    wire [15:0] legal_data = filt_data ^ (flipped ? 16'h0E38 : 16'h0000);
+    wire legal_valid = filt_valid;
 
     // control
     assign apply_now = (st == S_APPLY);
     assign apply_move = chosen;
     assign load_now = load_start || ((st == S_RETURN) && (lvl != 2'd0));
-    assign load_value = load_start ? load_pos : saved[lvl - 2'd1];
+    assign load_value = load_start ? load_pos : saved_q;
+
+    // both memories read on every clock, so the data arrives one cycle after the address
+    always @(posedge clk) begin
+        rd_q <= legal_buf[{lvl[0], idx[lvl]}];
+        saved_q <= saved[lvl - 2'd1];
+    end
     assign done = (st == S_FINISH);
     assign count = total;
 
@@ -152,7 +167,7 @@ module perft (
 
                 S_SCAN: begin
                     if (legal_valid && lvl == 2'd2)
-                        total <= total + 32'd1; // depth 3: count, do not play
+                        total <= total + 32'd1; // depth 3, count and do not play
                     if (legal_valid && lvl != 2'd2) begin
                         legal_buf[{lvl[0], seen}] <= legal_data; // record the move for this node
                         seen <= seen + 8'd1;
@@ -162,7 +177,7 @@ module perft (
                             st <= S_RETURN;
                         end else begin
                             nmoves[lvl[0]] <= seen;
-                            st <= S_NEXT;
+                            st <= S_WAIT;
                         end
                     end
                 end
@@ -175,15 +190,19 @@ module perft (
                 end
 
                 S_RETURN: begin
-                    // the position is restored by load_now; the parent tries its next move
+                    // the position is restored by load_now, the parent tries its next move
                     lvl <= lvl - 2'd1;
                     idx[lvl - 2'd1] <= idx[lvl - 2'd1] + 8'd1;
+                    st <= S_WAIT;
+                end
+
+                S_WAIT: begin
                     st <= S_NEXT;
                 end
 
                 S_NEXT: begin
                     if (idx[lvl] < nmoves[lvl[0]]) begin
-                        chosen <= legal_buf[{lvl[0], idx[lvl]}];
+                        chosen <= rd_q;
                         st <= S_APPLY;
                     end else if (lvl == 2'd0) begin
                         st <= S_FINISH;

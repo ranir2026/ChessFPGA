@@ -9,13 +9,15 @@ module queen_attacks (
     // a queen moves like a rook or a bishop, so its attacks are the union of both
     wire [63:0] rook_moves;
     wire [63:0] bishop_moves;
+    wire [63:0] rook_caps;
+    wire [63:0] bishop_caps;
 
     rook_attacks rook_part (
-        .rooks(queens), .occ(occ), .attacks(rook_moves)
+        .rooks(queens), .occ(occ), .enemy_occ(enemy_occ), .attacks(rook_moves), .captures(rook_caps)
     );
 
     bishop_attacks bishop_part (
-        .bishops(queens), .occ(occ), .attacks(bishop_moves)
+        .bishops(queens), .occ(occ), .enemy_occ(enemy_occ), .attacks(bishop_moves), .captures(bishop_caps)
     );
 
     assign attacks = rook_moves | bishop_moves;

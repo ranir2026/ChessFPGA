@@ -138,30 +138,24 @@ module legal_filter #(
                             | ((pin_se & fromB) != 0 ? pr_se : 64'd0)
                             | ((pin_sw & fromB) != 0 ? pr_sw : 64'd0);
 
-    // king moves - destination square not attacked
-    wire [63:0] occ_without_king = occ & ~K;
-    wire [63:0] attacks_without_king;
-    attack_map #(.WHITE(WHITE ? 0 : 1)) enemy_map_kingless (
-        .knights(enemy_knights), .bishops(enemy_bishops), .rooks(enemy_rooks),
-        .queens(enemy_queens), .king(enemy_king), .pawns(enemy_pawns),
-        .occ(occ_without_king), .attacks(attacks_without_king)
-    );
-
     // en passant - remove both pawns, then check the king exactly
     wire [63:0] ep_removed_pawn = is_ep ? (WHITE ? (toB >> 8) : (toB << 8)) : 64'd0;
     wire [63:0] occ_after_ep = ((own_all & ~fromB) | toB) | (enemy_all & ~ep_removed_pawn);
-    wire [63:0] attacks_after_ep;
-    attack_map #(.WHITE(WHITE ? 0 : 1)) enemy_map_ep (
+
+    // one enemy attack map for king moves and en passant - they never apply to the same move
+    // king moves ignore the king itself, en passant uses the board with both pawns removed
+    wire [63:0] attacks_map;
+    attack_map #(.WHITE(WHITE ? 0 : 1)) enemy_map (
         .knights(enemy_knights), .bishops(enemy_bishops), .rooks(enemy_rooks),
         .queens(enemy_queens), .king(enemy_king), .pawns(enemy_pawns & ~ep_removed_pawn),
-        .occ(occ_after_ep & ~K), .attacks(attacks_after_ep)
+        .occ((is_ep ? occ_after_ep : occ) & ~K), .attacks(attacks_map)
     );
 
     // decide if legal
     wire mv_king = (own_king & fromB) != 64'd0;
 
-    wire legal_king = ((toB & attacks_without_king) == 64'd0) && (!is_castle || checkers == 64'd0);
-    wire legal_ep = ((K & attacks_after_ep) == 64'd0);
+    wire legal_king = ((toB & attacks_map) == 64'd0) && (!is_castle || checkers == 64'd0);
+    wire legal_ep = ((K & attacks_map) == 64'd0);
     wire legal_other = !double_check
                     && (checkers == 64'd0 || (toB & (block_squares | checkers)) != 64'd0)
                     && ((fromB & pinned_all) == 64'd0 || (toB & pin_allowed) != 64'd0);

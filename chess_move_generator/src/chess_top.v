@@ -1,0 +1,56 @@
+module chess_top (
+    input wire clk, // 27 MHz board oscillator
+    input wire btn_reset_n, // S1 on the board, active low
+    input wire btn_start_n, // S2 on the board, active low
+    output wire [5:0] led_n // six LEDs on the board, active low
+);
+
+    /*
+    Counts the depth-3 perft of the starting position (8902) and shows the result on the LEDs
+    -- Press S2 to start a count and S1 to reset
+    */
+
+    wire rst = ~btn_reset_n;
+
+    // debounce the start button - the level must hold for about 40 ms before it counts
+    reg [19:0] debounce_cnt;
+    reg button_stable;
+    reg button_stable_d;
+    wire button_pressed = ~btn_start_n;
+
+    always @(posedge clk) begin
+        if (rst) begin
+            debounce_cnt <= 20'd0;
+            button_stable <= 1'b0;
+        end else if (button_pressed != button_stable) begin
+            debounce_cnt <= debounce_cnt + 20'd1;
+            if (debounce_cnt == 20'hFFFFF) begin
+                button_stable <= button_pressed;
+                debounce_cnt <= 20'd0;
+            end
+        end else begin
+            debounce_cnt <= 20'd0;
+        end
+        button_stable_d <= button_stable;
+    end
+
+    // one-cycle pulse when the button is pressed
+    wire start_pulse = button_stable & ~button_stable_d;
+
+    wire done;
+    wire [31:0] count;
+
+    perft engine (
+        .clk(clk),
+        .rst(rst),
+        .start(start_pulse),
+        .load_start(1'b0),
+        .load_pos({837{1'b0}}),
+        .done(done),
+        .count(count)
+    );
+
+    // LEDs are active low: a lit LED is a 0
+    assign led_n = ~{done, count[4:0]};
+
+endmodule
