@@ -1,10 +1,11 @@
 module game_state (
     input wire clk,
     input wire rst, // syncronous reset - load the starting position
-    
+
     input wire load,
-    input wire [63:0] load_w_knights, load_w_bishops, load_w_rooks, load_w_queens, load_w_king, load_w_pawns,
-    input wire [63:0] load_b_knights, load_b_bishops, load_b_rooks, load_b_queens, load_b_king, load_b_pawns,
+    // the side to move (own) and the other side (enemy) - packed the same way for both
+    input wire [63:0] load_own_knights, load_own_bishops, load_own_rooks, load_own_queens, load_own_king, load_own_pawns,
+    input wire [63:0] load_enemy_knights, load_enemy_bishops, load_enemy_rooks, load_enemy_queens, load_enemy_king, load_enemy_pawns,
     input wire [3:0] load_castle, // {black queenside, black kingside, white queenside, white kingside}
     input wire [63:0] load_ep, // en passant square, 0 if none
     input wire load_white_to_move,
@@ -12,20 +13,21 @@ module game_state (
     input wire apply,
     input wire [15:0] move, // {kind, to, from}
 
-    // the position
-    output wire [63:0] w_knights, w_bishops, w_rooks, w_queens, w_king, w_pawns,
-    output wire [63:0] b_knights, b_bishops, b_rooks, b_queens, b_king, b_pawns,
+    // the position from the side to move's point of view
+    output wire [63:0] own_knights, own_bishops, own_rooks, own_queens, own_king, own_pawns,
+    output wire [63:0] enemy_knights, enemy_bishops, enemy_rooks, enemy_queens, enemy_king, enemy_pawns,
     output wire [3:0] castle,
     output wire [63:0] ep_target,
     output wire white_to_move
 );
 
     /*
-    position is stored as 12 bitboards (6 piece types per side), castling rights, en passant square, and turn
+    position is stored as 12 bitboards (6 piece types for the side to move and the other side), castling rights, en passant square, and turn
     apply plays a legal move and updates all of them (move must already be legal)
+    after a move the two sides swap places, so no side select is needed
     */
 
-    // starting position
+    // starting position (white to move)
     localparam [63:0] START_W_KN = 64'h0000_0000_0000_0042;
     localparam [63:0] START_W_BI = 64'h0000_0000_0000_0024;
     localparam [63:0] START_W_RO = 64'h0000_0000_0000_0081;
@@ -39,34 +41,26 @@ module game_state (
     localparam [63:0] START_B_KI = 64'h1000_0000_0000_0000;
     localparam [63:0] START_B_PW = 64'h00FF_0000_0000_0000;
 
-    reg [63:0] r_w_kn, r_w_bi, r_w_ro, r_w_qu, r_w_ki, r_w_pw;
-    reg [63:0] r_b_kn, r_b_bi, r_b_ro, r_b_qu, r_b_ki, r_b_pw;
+    reg [63:0] r_o_kn, r_o_bi, r_o_ro, r_o_qu, r_o_ki, r_o_pw;
+    reg [63:0] r_e_kn, r_e_bi, r_e_ro, r_e_qu, r_e_ki, r_e_pw;
     reg [3:0] r_castle;
     reg [63:0] r_ep;
     reg r_white;
 
-    assign w_knights = r_w_kn; assign w_bishops = r_w_bi; assign w_rooks = r_w_ro;
-    assign w_queens = r_w_qu; assign w_king = r_w_ki; assign w_pawns = r_w_pw;
-    assign b_knights = r_b_kn; assign b_bishops = r_b_bi; assign b_rooks = r_b_ro;
-    assign b_queens = r_b_qu; assign b_king = r_b_ki; assign b_pawns = r_b_pw;
+    assign own_knights = r_o_kn; assign own_bishops = r_o_bi; assign own_rooks = r_o_ro;
+    assign own_queens = r_o_qu; assign own_king = r_o_ki; assign own_pawns = r_o_pw;
+    assign enemy_knights = r_e_kn; assign enemy_bishops = r_e_bi; assign enemy_rooks = r_e_ro;
+    assign enemy_queens = r_e_qu; assign enemy_king = r_e_ki; assign enemy_pawns = r_e_pw;
     assign castle = r_castle;
     assign ep_target = r_ep;
     assign white_to_move = r_white;
 
-    // the side to move, and the other side
+    // the side to move and the other side (short names for the logic below)
     wire white = r_white;
-    wire [63:0] o_kn = white ? r_w_kn : r_b_kn;
-    wire [63:0] o_bi = white ? r_w_bi : r_b_bi;
-    wire [63:0] o_ro = white ? r_w_ro : r_b_ro;
-    wire [63:0] o_qu = white ? r_w_qu : r_b_qu;
-    wire [63:0] o_ki = white ? r_w_ki : r_b_ki;
-    wire [63:0] o_pw = white ? r_w_pw : r_b_pw;
-    wire [63:0] e_kn = white ? r_b_kn : r_w_kn;
-    wire [63:0] e_bi = white ? r_b_bi : r_w_bi;
-    wire [63:0] e_ro = white ? r_b_ro : r_w_ro;
-    wire [63:0] e_qu = white ? r_b_qu : r_w_qu;
-    wire [63:0] e_ki = white ? r_b_ki : r_w_ki;
-    wire [63:0] e_pw = white ? r_b_pw : r_w_pw;
+    wire [63:0] o_kn = r_o_kn; wire [63:0] o_bi = r_o_bi; wire [63:0] o_ro = r_o_ro;
+    wire [63:0] o_qu = r_o_qu; wire [63:0] o_ki = r_o_ki; wire [63:0] o_pw = r_o_pw;
+    wire [63:0] e_kn = r_e_kn; wire [63:0] e_bi = r_e_bi; wire [63:0] e_ro = r_e_ro;
+    wire [63:0] e_qu = r_e_qu; wire [63:0] e_ki = r_e_ki; wire [63:0] e_pw = r_e_pw;
 
     // decode move
     wire [5:0] from = move[5:0];
@@ -101,7 +95,7 @@ module game_state (
     // the pawn removed by en passant sits one rank behind the target square
     wire [63:0] ep_removed = is_ep ? (white ? (toB >> 8) : (toB << 8)) : 64'd0;
 
-    // compute current side bitboards after move is played
+    // compute the mover's bitboards after the move is played
     wire [63:0] o_kn_n = (o_kn & ~fromB) | (toB & {64{ mv_kn || (mv_pw & is_promo & promo_n) }});
     wire [63:0] o_bi_n = (o_bi & ~fromB) | (toB & {64{ mv_bi || (mv_pw & is_promo & promo_b) }});
     wire [63:0] o_ro_n = ((o_ro & ~fromB & ~(is_ks ? ks_rook_from : is_qs ? qs_rook_from : 64'd0))
@@ -111,7 +105,7 @@ module game_state (
     wire [63:0] o_ki_n = (o_ki & ~fromB) | (toB & {64{ mv_ki }});
     wire [63:0] o_pw_n = (o_pw & ~fromB) | (toB & {64{ mv_pw & ~is_promo }});
 
-    // compute other side bitboards after move is played
+    // the other side after the move is played
     wire [63:0] gone = toB | ep_removed;
     wire [63:0] e_kn_n = e_kn & ~gone;
     wire [63:0] e_bi_n = e_bi & ~gone;
@@ -135,42 +129,30 @@ module game_state (
     // a double pawn push creates an en passant square one behind the landing square
     wire [63:0] ep_new = is_double ? (white ? (toB >> 8) : (toB << 8)) : 64'd0;
 
-    // write back in white/black terms
-    wire [63:0] n_w_kn = white ? o_kn_n : e_kn_n;
-    wire [63:0] n_w_bi = white ? o_bi_n : e_bi_n;
-    wire [63:0] n_w_ro = white ? o_ro_n : e_ro_n;
-    wire [63:0] n_w_qu = white ? o_qu_n : e_qu_n;
-    wire [63:0] n_w_ki = white ? o_ki_n : e_ki_n;
-    wire [63:0] n_w_pw = white ? o_pw_n : e_pw_n;
-    wire [63:0] n_b_kn = white ? e_kn_n : o_kn_n;
-    wire [63:0] n_b_bi = white ? e_bi_n : o_bi_n;
-    wire [63:0] n_b_ro = white ? e_ro_n : o_ro_n;
-    wire [63:0] n_b_qu = white ? e_qu_n : o_qu_n;
-    wire [63:0] n_b_ki = white ? e_ki_n : o_ki_n;
-    wire [63:0] n_b_pw = white ? e_pw_n : o_pw_n;
-
+    // the start position is white to move, so the white pieces are the own side
     always @(posedge clk) begin
         if (rst) begin
-            r_w_kn <= START_W_KN; r_w_bi <= START_W_BI; r_w_ro <= START_W_RO;
-            r_w_qu <= START_W_QU; r_w_ki <= START_W_KI; r_w_pw <= START_W_PW;
-            r_b_kn <= START_B_KN; r_b_bi <= START_B_BI; r_b_ro <= START_B_RO;
-            r_b_qu <= START_B_QU; r_b_ki <= START_B_KI; r_b_pw <= START_B_PW;
+            r_o_kn <= START_W_KN; r_o_bi <= START_W_BI; r_o_ro <= START_W_RO;
+            r_o_qu <= START_W_QU; r_o_ki <= START_W_KI; r_o_pw <= START_W_PW;
+            r_e_kn <= START_B_KN; r_e_bi <= START_B_BI; r_e_ro <= START_B_RO;
+            r_e_qu <= START_B_QU; r_e_ki <= START_B_KI; r_e_pw <= START_B_PW;
             r_castle <= 4'b1111;
             r_ep <= 64'd0;
             r_white <= 1'b1;
         end else if (load) begin
-            r_w_kn <= load_w_knights; r_w_bi <= load_w_bishops; r_w_ro <= load_w_rooks;
-            r_w_qu <= load_w_queens; r_w_ki <= load_w_king; r_w_pw <= load_w_pawns;
-            r_b_kn <= load_b_knights; r_b_bi <= load_b_bishops; r_b_ro <= load_b_rooks;
-            r_b_qu <= load_b_queens; r_b_ki <= load_b_king; r_b_pw <= load_b_pawns;
+            r_o_kn <= load_own_knights; r_o_bi <= load_own_bishops; r_o_ro <= load_own_rooks;
+            r_o_qu <= load_own_queens; r_o_ki <= load_own_king; r_o_pw <= load_own_pawns;
+            r_e_kn <= load_enemy_knights; r_e_bi <= load_enemy_bishops; r_e_ro <= load_enemy_rooks;
+            r_e_qu <= load_enemy_queens; r_e_ki <= load_enemy_king; r_e_pw <= load_enemy_pawns;
             r_castle <= load_castle;
             r_ep <= load_ep;
             r_white <= load_white_to_move;
         end else if (apply) begin
-            r_w_kn <= n_w_kn; r_w_bi <= n_w_bi; r_w_ro <= n_w_ro;
-            r_w_qu <= n_w_qu; r_w_ki <= n_w_ki; r_w_pw <= n_w_pw;
-            r_b_kn <= n_b_kn; r_b_bi <= n_b_bi; r_b_ro <= n_b_ro;
-            r_b_qu <= n_b_qu; r_b_ki <= n_b_ki; r_b_pw <= n_b_pw;
+            // the other side becomes the side to move, and the mover becomes the other side
+            r_o_kn <= e_kn_n; r_o_bi <= e_bi_n; r_o_ro <= e_ro_n;
+            r_o_qu <= e_qu_n; r_o_ki <= e_ki_n; r_o_pw <= e_pw_n;
+            r_e_kn <= o_kn_n; r_e_bi <= o_bi_n; r_e_ro <= o_ro_n;
+            r_e_qu <= o_qu_n; r_e_ki <= o_ki_n; r_e_pw <= o_pw_n;
             r_castle <= r_castle & ~clear_rights;
             r_ep <= ep_new;
             r_white <= ~white;

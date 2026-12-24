@@ -15,8 +15,22 @@ module tb_game_state;
     reg apply = 0;
     reg [15:0] move = 0;
 
-    wire [63:0] w_kn, w_bi, w_ro, w_qu, w_ki, w_pw;
-    wire [63:0] b_kn, b_bi, b_ro, b_qu, b_ki, b_pw;
+    // the module stores the side to move as own, so map the white and black loads onto own and enemy
+    wire [63:0] lo_kn = l_white ? l_w_kn : l_b_kn;
+    wire [63:0] lo_bi = l_white ? l_w_bi : l_b_bi;
+    wire [63:0] lo_ro = l_white ? l_w_ro : l_b_ro;
+    wire [63:0] lo_qu = l_white ? l_w_qu : l_b_qu;
+    wire [63:0] lo_ki = l_white ? l_w_ki : l_b_ki;
+    wire [63:0] lo_pw = l_white ? l_w_pw : l_b_pw;
+    wire [63:0] le_kn = l_white ? l_b_kn : l_w_kn;
+    wire [63:0] le_bi = l_white ? l_b_bi : l_w_bi;
+    wire [63:0] le_ro = l_white ? l_b_ro : l_w_ro;
+    wire [63:0] le_qu = l_white ? l_b_qu : l_w_qu;
+    wire [63:0] le_ki = l_white ? l_b_ki : l_w_ki;
+    wire [63:0] le_pw = l_white ? l_b_pw : l_w_pw;
+
+    wire [63:0] o_kn, o_bi, o_ro, o_qu, o_ki, o_pw;
+    wire [63:0] e_kn, e_bi, e_ro, e_qu, e_ki, e_pw;
     wire [3:0] castle;
     wire [63:0] ep;
     wire white_to_move;
@@ -24,16 +38,30 @@ module tb_game_state;
     game_state dut (
         .clk(clk), .rst(rst),
         .load(load),
-        .load_w_knights(l_w_kn), .load_w_bishops(l_w_bi), .load_w_rooks(l_w_ro),
-        .load_w_queens(l_w_qu), .load_w_king(l_w_ki), .load_w_pawns(l_w_pw),
-        .load_b_knights(l_b_kn), .load_b_bishops(l_b_bi), .load_b_rooks(l_b_ro),
-        .load_b_queens(l_b_qu), .load_b_king(l_b_ki), .load_b_pawns(l_b_pw),
+        .load_own_knights(lo_kn), .load_own_bishops(lo_bi), .load_own_rooks(lo_ro),
+        .load_own_queens(lo_qu), .load_own_king(lo_ki), .load_own_pawns(lo_pw),
+        .load_enemy_knights(le_kn), .load_enemy_bishops(le_bi), .load_enemy_rooks(le_ro),
+        .load_enemy_queens(le_qu), .load_enemy_king(le_ki), .load_enemy_pawns(le_pw),
         .load_castle(l_castle), .load_ep(l_ep), .load_white_to_move(l_white),
         .apply(apply), .move(move),
-        .w_knights(w_kn), .w_bishops(w_bi), .w_rooks(w_ro), .w_queens(w_qu), .w_king(w_ki), .w_pawns(w_pw),
-        .b_knights(b_kn), .b_bishops(b_bi), .b_rooks(b_ro), .b_queens(b_qu), .b_king(b_ki), .b_pawns(b_pw),
+        .own_knights(o_kn), .own_bishops(o_bi), .own_rooks(o_ro), .own_queens(o_qu), .own_king(o_ki), .own_pawns(o_pw),
+        .enemy_knights(e_kn), .enemy_bishops(e_bi), .enemy_rooks(e_ro), .enemy_queens(e_qu), .enemy_king(e_ki), .enemy_pawns(e_pw),
         .castle(castle), .ep_target(ep), .white_to_move(white_to_move)
     );
+
+    // the checks below use white and black names
+    wire [63:0] w_kn = white_to_move ? o_kn : e_kn;
+    wire [63:0] w_bi = white_to_move ? o_bi : e_bi;
+    wire [63:0] w_ro = white_to_move ? o_ro : e_ro;
+    wire [63:0] w_qu = white_to_move ? o_qu : e_qu;
+    wire [63:0] w_ki = white_to_move ? o_ki : e_ki;
+    wire [63:0] w_pw = white_to_move ? o_pw : e_pw;
+    wire [63:0] b_kn = white_to_move ? e_kn : o_kn;
+    wire [63:0] b_bi = white_to_move ? e_bi : o_bi;
+    wire [63:0] b_ro = white_to_move ? e_ro : o_ro;
+    wire [63:0] b_qu = white_to_move ? e_qu : o_qu;
+    wire [63:0] b_ki = white_to_move ? e_ki : o_ki;
+    wire [63:0] b_pw = white_to_move ? e_pw : o_pw;
 
     integer errors;
 

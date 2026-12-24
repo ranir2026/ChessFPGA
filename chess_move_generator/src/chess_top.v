@@ -6,8 +6,10 @@ module chess_top (
 );
 
     /*
-    Counts the depth-3 perft of the starting position (8902) and shows the result on the LEDs
+    Counts the depth-3 perft of the starting position (8902)
     -- Press S2 to start a count and S1 to reset
+    the count is read out one bit at a time, least significant bit first, on LED 0
+    LED 1 is lit while the readout is running, one bit about every 39 ms
     */
 
     wire rst = ~btn_reset_n;
@@ -50,7 +52,38 @@ module chess_top (
         .count(count)
     );
 
+    // readout - latch the count when it is ready, then shift it out one bit per tick
+    reg [31:0] shreg;
+    reg [4:0] bits_left;
+    reg sending;
+    reg [19:0] tick;
+
+    always @(posedge clk) begin
+        if (rst) begin
+            sending <= 1'b0;
+            bits_left <= 5'd0;
+            tick <= 20'd0;
+            shreg <= 32'd0;
+        end else if (done) begin
+            shreg <= count;
+            bits_left <= 5'd31;
+            tick <= 20'd0;
+            sending <= 1'b1;
+        end else if (sending) begin
+            tick <= tick + 20'd1;
+            if (tick == 20'hFFFFF) begin
+                shreg <= {1'b0, shreg[31:1]};
+                if (bits_left == 5'd0) begin
+                    sending <= 1'b0;
+                end else begin
+                    bits_left <= bits_left - 5'd1;
+                end
+            end
+        end
+    end
+
     // LEDs are active low: a lit LED is a 0
-    assign led_n = ~{done, count[4:0]};
+    wire serial_bit = shreg[0];
+    assign led_n = ~{4'b0000, sending, serial_bit};
 
 endmodule
