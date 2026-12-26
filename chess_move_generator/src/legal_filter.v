@@ -1,6 +1,9 @@
 module legal_filter #(
     parameter WHITE = 1 // 1 = filtering white's moves, 0 = black's
 ) (
+    input wire clk,
+    input wire rst,
+
     // our pieces
     input wire [63:0] own_knights,
     input wire [63:0] own_bishops,
@@ -25,15 +28,17 @@ module legal_filter #(
     // outgoing legal moves to the consumer (valid/ready handshake)
     output wire out_valid, // high when filter has a move ready for consumer
     output wire [15:0] out_data, // the actual move
-    input wire out_ready // consumer ready to take a move
+    input wire out_ready, // consumer ready to take a move
+
+    output wire busy // a move is still inside the filter pipeline
 );
 
     /*
     a move is legal if our king is not attacked after it is played
-      1. play the move on a copy of the piece sets (our piece moves, a captured piece or en passant pawn is removed, a castling rook moves)
-      2. one attack map of the enemy pieces on that copy
-      3. the king is legal if its square is not attacked
+      stage 1 - play the move on a copy of the piece sets (our piece moves, a captured piece or en passant pawn is removed, a castling rook moves)
+      stage 2 - one attack map of the enemy pieces on that copy, then the king square is checked
     castling through attacked squares is already rejected by move_gen (castle_gen), so only the landing square is checked here
+    each move takes two clock ticks through the filter, one move per tick once the pipeline is full
     */
 
     // move decode
@@ -68,15 +73,8 @@ module legal_filter #(
     // the pawn removed by en passant sits one rank behind the target square
     wire [63:0] ep_removed_pawn = is_ep ? (WHITE ? (toB >> 8) : (toB << 8)) : 64'd0;
 
-    // our pieces after the move
-    wire [63:0] own_kn_p = (own_knights & ~fromB) | (toB & {64{mv_kn || (mv_pw && is_promo && promo_n)}});
-    wire [63:0] own_bi_p = (own_bishops & ~fromB) | (toB & {64{mv_bi || (mv_pw && is_promo && promo_b)}});
-    wire [63:0] own_ro_p = ((own_rooks & ~fromB & ~(is_ks ? ks_rook_from : is_qs ? qs_rook_from : 64'd0))
-                          | (toB & {64{mv_ro || (mv_pw && is_promo && promo_r)}})
-                          | (is_ks ? ks_rook_to : 64'd0) | (is_qs ? qs_rook_to : 64'd0));
-    wire [63:0] own_qu_p = (own_queens & ~fromB) | (toB & {64{mv_qu || (mv_pw && is_promo && promo_q)}});
+    // our king after the move
     wire [63:0] own_ki_p = (own_king & ~fromB) | (toB & {64{mv_ki}});
-    wire [63:0] own_pw_p = (own_pawns & ~fromB) | (toB & {64{mv_pw && !is_promo}});
 
     // enemy pieces after the move - a piece on the target square or the en passant pawn is gone
     wire [63:0] gone = toB | ep_removed_pawn;
@@ -94,18 +92,63 @@ module legal_filter #(
     wire [63:0] castle_to = (is_ks ? ks_rook_to : 64'd0) | (is_qs ? qs_rook_to : 64'd0);
     wire [63:0] occ_p = (occ_now & ~fromB & ~gone & ~castle_from) | toB | castle_to;
 
-    // squares the enemy attacks after the move
+    // ---- stage 1 register ----
+    // the input moves in when stage 1 can accept it
+    wire s2_go; // stage 2 takes what is in stage 1 this tick
+    wire s1_free = !s1_valid || s2_go;
+    reg s1_valid;
+    reg [15:0] s1_data;
+    reg [63:0] s1_ki, s1_ek, s1_kn, s1_bi, s1_ro, s1_qu, s1_pw, s1_occ;
+
+    always @(posedge clk) begin
+        if (rst) begin
+            s1_valid <= 1'b0;
+        end else if (s1_free) begin
+            s1_valid <= in_valid;
+            s1_data <= in_data;
+            s1_ki <= own_ki_p;
+            s1_ek <= en_ki_p;
+            s1_kn <= en_kn_p;
+            s1_bi <= en_bi_p;
+            s1_ro <= en_ro_p;
+            s1_qu <= en_qu_p;
+            s1_pw <= en_pw_p;
+            s1_occ <= occ_p;
+        end
+    end
+
+    assign in_ready = s1_free;
+
+    // ---- stage 2 - attack map on the position after the move, then the king check ----
     wire [63:0] attacked_p;
     attack_map #(.WHITE(WHITE ? 0 : 1)) enemy_map (
-        .knights(en_kn_p), .bishops(en_bi_p), .rooks(en_ro_p),
-        .queens(en_qu_p), .king(en_ki_p), .pawns(en_pw_p),
-        .occ(occ_p), .attacks(attacked_p)
+        .knights(s1_kn), .bishops(s1_bi), .rooks(s1_ro),
+        .queens(s1_qu), .king(s1_ek), .pawns(s1_pw),
+        .occ(s1_occ), .attacks(attacked_p)
     );
 
-    wire legal = (attacked_p & own_ki_p) == 64'd0;
+    wire legal_now = (attacked_p & s1_ki) == 64'd0;
 
-    assign out_valid = in_valid & legal;
-    assign out_data = in_data;
-    assign in_ready = legal ? out_ready : 1'b1; // illegal moves are consumed and dropped
+    reg s2_valid;
+    reg s2_legal;
+    reg [15:0] s2_data;
+
+    // stage 2 is free when it holds nothing, holds an illegal move, or the consumer takes its legal move
+    assign s2_go = !s2_valid || !s2_legal || out_ready;
+
+    always @(posedge clk) begin
+        if (rst) begin
+            s2_valid <= 1'b0;
+            s2_legal <= 1'b0;
+        end else if (s2_go) begin
+            s2_valid <= s1_valid;
+            s2_legal <= legal_now;
+            s2_data <= s1_data;
+        end
+    end
+
+    assign out_valid = s2_valid & s2_legal;
+    assign out_data = s2_data;
+    assign busy = s1_valid | s2_valid;
 
 endmodule

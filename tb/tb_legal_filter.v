@@ -11,7 +11,13 @@ module tb_legal_filter;
     wire [15:0] out_data;
     reg         out_ready;
 
+    reg clk = 0;
+    always #5 clk = ~clk;
+    reg rst = 0;
+    wire busy;
+
     legal_filter #(.WHITE(1)) dut (
+        .clk(clk), .rst(rst), .busy(busy),
         .own_knights(own_kn), .own_bishops(own_bi), .own_rooks(own_ro),
         .own_queens(own_qu), .own_king(own_ki), .own_pawns(own_pw),
         .enemy_knights(en_kn), .enemy_bishops(en_bi), .enemy_rooks(en_ro),
@@ -40,23 +46,26 @@ module tb_legal_filter;
     endtask
 
     // play one move through the filter; expect it to be passed (legal) or dropped (illegal)
+    // the filter has two pipeline stages, so the answer appears two clock ticks after the move goes in
     task expect_move(input [8*40-1:0] name, input [15:0] m, input expect_legal);
         begin
             in_data = m;
             in_valid = 1;
             out_ready = 1;
+            @(negedge clk); // move enters stage 1 on this tick
+            in_valid = 0;
+            @(negedge clk); // move is in stage 2 now
             #1;
             if (out_valid !== expect_legal) begin
                 errors = errors + 1;
                 $display("LEGAL FAIL %0s: move %h got legal=%b expected %b", name, m, out_valid, expect_legal);
             end
-            // an illegal move must still be consumed, so move_gen is not stalled
-            if (!expect_legal && in_ready !== 1'b1) begin
-                errors = errors + 1;
-                $display("STALL FAIL %0s: illegal move was not consumed", name);
-            end
-            in_valid = 0;
+            @(negedge clk); // consumed (or dropped) on this tick
             #1;
+            if (busy !== 1'b0) begin
+                errors = errors + 1;
+                $display("BUSY FAIL %0s: filter still busy", name);
+            end
         end
     endtask
 
@@ -141,18 +150,28 @@ module tb_legal_filter;
         in_data = mv(4, 3, 0);
         in_valid = 1;
         out_ready = 0;
+        @(negedge clk);
+        in_valid = 0;
+        @(negedge clk);
         #1;
-        if (in_ready !== 1'b0 || out_valid !== 1'b1) begin
+        // held: the legal move stays on out_valid while the consumer is not ready
+        if (out_valid !== 1'b1) begin
             errors = errors + 1;
-            $display("HANDSHAKE FAIL: in_ready=%b out_valid=%b while not ready", in_ready, out_valid);
+            $display("HANDSHAKE FAIL: legal move not held while consumer not ready");
+        end
+        @(negedge clk);
+        #1;
+        if (out_valid !== 1'b1) begin
+            errors = errors + 1;
+            $display("HANDSHAKE FAIL: move dropped while consumer not ready");
         end
         out_ready = 1;
+        @(negedge clk);
         #1;
-        if (in_ready !== 1'b1) begin
+        if (out_valid !== 1'b0 || busy !== 1'b0) begin
             errors = errors + 1;
-            $display("HANDSHAKE FAIL: in_ready should be high once consumer is ready");
+            $display("HANDSHAKE FAIL: move not taken once consumer is ready");
         end
-        in_valid = 0;
 
         if (errors == 0) begin
             $display("PASS: all tests");

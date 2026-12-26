@@ -118,7 +118,9 @@ module perft (
         .own_king(own_ki), .own_pawns(own_pw), .occ(occ_view), .enemy_occ(en_all), .enemy_pawns(en_pw),
         .ep_target(ep_view), .castle_rights(castle_view), .enemy_attacks(att_en),
         .move_ready(filt_in_ready), .move_valid(gen_valid), .move_data(gen_data), .done(gen_done));
+    wire filt_busy;
     legal_filter #(.WHITE(1)) filt (
+        .clk(clk), .rst(rst), .busy(filt_busy),
         .own_knights(own_kn), .own_bishops(own_bi), .own_rooks(own_ro), .own_queens(own_qu),
         .own_king(own_ki), .own_pawns(own_pw),
         .enemy_knights(en_kn), .enemy_bishops(en_bi), .enemy_rooks(en_ro), .enemy_queens(en_qu),
@@ -175,7 +177,7 @@ module perft (
                         legal_buf[{lvl[0], seen}] <= legal_data; // record the move for this node
                         seen <= seen + 8'd1;
                     end
-                    if (gen_done) begin
+                    if (gen_done && !filt_busy) begin
                         if (lvl == 2'd2) begin
                             st <= S_RETURN;
                         end else begin

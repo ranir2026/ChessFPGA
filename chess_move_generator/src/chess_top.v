@@ -10,6 +10,7 @@ module chess_top (
     -- Press S2 to start a count and S1 to reset
     the count is read out one bit at a time, least significant bit first, on LED 0
     LED 1 is lit while the readout is running, one bit about every 39 ms
+    8902 shows as 4 flashes on LED 0, since neighbouring 1s blend together (off, 11, 000, 11, 0, 1, 000, 1, then off)
     */
 
     wire rst = ~btn_reset_n;
